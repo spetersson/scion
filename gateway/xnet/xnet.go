@@ -13,68 +13,19 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-// Package xnet contains low level Linux networking calls (generally related to
-// netlink and tunneling)
+// Package xnet contains low level networking calls for the gateway tunnel device
+// (netlink on Linux, tun(4) and the routing socket on OpenBSD).
 package xnet
 
 import (
 	"context"
-	"io"
-	"net"
-
-	"github.com/songgao/water"
-	"github.com/vishvananda/netlink"
 
 	"github.com/scionproto/scion/gateway/control"
 	"github.com/scionproto/scion/pkg/addr"
-	"github.com/scionproto/scion/pkg/log"
 	"github.com/scionproto/scion/pkg/private/serrors"
 )
 
-const (
-	// SIGRPriority is the metric to use when inserting routes in the Linux routing table.
-	// This follows the convention of FRR, where BGP routes are inserted with a metric
-	// equal to the administrative distance (in the case of BGP, this would be 20).
-	// For Gateway routes, the administrative distance is 15, hence the priority.
-	SIGRPriority = 15
-	SIGTxQlen    = 1000
-)
-
-// connectTun creates (or opens) interface name, and then sets its state to up
-func connectTun(name string) (netlink.Link, io.ReadWriteCloser, error) {
-	tun, err := water.New(water.Config{
-		DeviceType:             water.TUN,
-		PlatformSpecificParams: water.PlatformSpecificParams{Name: name}})
-	if err != nil {
-		return nil, nil, err
-	}
-	link, err := netlink.LinkByName(tun.Name())
-	if err != nil {
-		tun.Close()
-		// Should clean up the tun device, but if we can't find it...
-		return nil, nil, serrors.Wrap("unable to find new TUN device", err, "name", name)
-	}
-	err = netlink.LinkSetUp(link)
-	if err != nil {
-		err = serrors.Wrap("unable to set new TUN device Up", err, "name", name)
-		goto Cleanup
-	}
-	err = netlink.LinkSetTxQLen(link, SIGTxQlen)
-	if err != nil {
-		err = serrors.Wrap("unable to set Tx queue length on new TUN device", err,
-			"name", name)
-
-		goto Cleanup
-	}
-	return link, tun, nil
-Cleanup:
-	// Don't check for errors, as we're already handling one.
-	_ = tun.Close()
-	_ = netlink.LinkDel(link)
-	return nil, nil, err
-}
-
-// Open creates a new DeviceHandle backed by a Linux network interface of type tun.
+// Open creates a new DeviceHandle backed by a network interface of type tun.
 // The interface will have the specified name.
 func Open(ctx context.Context, name string) (control.DeviceHandle, error) {
 	return open(ctx, name)
@@ -109,103 +60,6 @@ func UseNameResolver(namer func(addr.IA) string,
 		return opener.Open(n)
 	}
 	return control.DeviceOpenerFunc(f)
-}
-
-func open(ctx context.Context, name string, options ...DeviceOption) (control.Device, error) {
-	logger := log.FromCtx(ctx)
-	o := applyDeviceOptions(options)
-
-	if o.routingOnlyNoCreate {
-		link, err := netlink.LinkByName(name)
-		if err != nil {
-			logger.Debug("Failed to open tun device", "name", name, "err", err)
-			return nil, err
-		}
-		logger.Debug("Successfully opened tun device", "name", name)
-		return &deviceHandle{
-			link:            link,
-			ReadWriteCloser: &errorReadWriteCloser{},
-		}, nil
-	}
-
-	link, rwc, err := connectTun(name)
-	if err != nil {
-		logger.Debug("Failed to open tun device", "name", name, "err", err)
-		return nil, err
-	}
-	logger.Debug("Successfully opened tun device", "name", name)
-
-	return &deviceHandle{
-		link:            link,
-		ReadWriteCloser: rwc,
-	}, nil
-}
-
-type deviceHandle struct {
-	link netlink.Link
-	io.ReadWriteCloser
-}
-
-func (h deviceHandle) AddRoute(ctx context.Context, r *control.Route) error {
-	logger := log.FromCtx(ctx)
-	err := addRoute(0, h.link, r.Prefix, r.Source)
-	if err != nil {
-		logger.Debug("Failed to add route", "tun", h.link.Attrs().Name, "route", r, "err", err)
-		return err
-	}
-	logger.Debug("Successfully added route", "tun", h.link.Attrs().Name, "route", r)
-	return nil
-}
-
-func (h deviceHandle) DeleteRoute(ctx context.Context, r *control.Route) error {
-	logger := log.FromCtx(ctx)
-	err := deleteRoute(0, h.link, r.Prefix, r.Source)
-	if err != nil {
-		logger.Debug("Failed to delete route", "tun", h.link.Attrs().Name, "route", r, "err", err)
-		return err
-	}
-	logger.Debug("Successfully deleted route", "tun", h.link.Attrs().Name, "route", r)
-	return nil
-}
-
-func (h deviceHandle) Close() error {
-	return h.ReadWriteCloser.Close()
-}
-
-func addRoute(rTable int, link netlink.Link, dest *net.IPNet, src net.IP) error {
-	route := &netlink.Route{
-		LinkIndex: link.Attrs().Index,
-		Dst:       dest,
-		Priority:  SIGRPriority,
-		Table:     rTable,
-	}
-	if len(src) > 0 {
-		route.Src = src
-	}
-	if err := netlink.RouteAdd(route); err != nil {
-		return serrors.Wrap("EgressReader: Unable to add SIG route", err,
-			"route", route)
-
-	}
-	return nil
-}
-
-func deleteRoute(rTable int, link netlink.Link, dest *net.IPNet, src net.IP) error {
-	route := &netlink.Route{
-		LinkIndex: link.Attrs().Index,
-		Dst:       dest,
-		Priority:  SIGRPriority,
-		Table:     rTable,
-	}
-	if len(src) > 0 {
-		route.Src = src
-	}
-	if err := netlink.RouteDel(route); err != nil {
-		return serrors.Wrap("EgressReader: Unable to delete SIG route", err,
-			"route", route)
-
-	}
-	return nil
 }
 
 type deviceOptions struct {

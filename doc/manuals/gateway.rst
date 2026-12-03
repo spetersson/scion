@@ -145,6 +145,22 @@ The sample contains two TOML sections. The key options are summarized below
 - ``name``: Name of the TUN device the gateway creates. IP packets read from this device are encapsulated and sent over SCION; packets received from SCION are decapsulated and written back to it.
 - ``src_ipv4``, ``src_ipv6``: Source address hints IPv4/IPv6 routes added to the Linux routing table.
 
+OpenBSD
+-------
+
+On OpenBSD the gateway uses a ``tun(4)`` device and the routing socket instead of netlink:
+
+- ``name`` must be of the form ``tunN`` (e.g. ``tun0``); the default ``sig`` is rejected at startup.
+  Opening ``/dev/tunN`` creates the interface, and it is destroyed, together with its addresses
+  and routes, when the gateway exits.
+- OpenBSD only attaches routes to an interface that has an address of the route's family.
+  The gateway therefore adds ``src_ipv4`` (as ``/32``) and ``src_ipv6`` (as ``/128``) to the tun
+  interface, which also makes them the preferred source addresses for the routes.
+  ``src_ipv4`` is required for IPv4 routes; without ``src_ipv6`` the interface gets an IPv6
+  link-local address.
+- Routes are installed with the default static priority (8), so they are preferred over routes
+  from ``bgpd(8)`` (48) or ``ospfd(8)`` (32).
+
 Nomenclature
 ============
 
