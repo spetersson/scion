@@ -61,8 +61,14 @@ func (h *deviceHandle) route(typ uint8, prefix *net.IPNet) error {
 		Index:  uint16(h.index),
 	}
 
+	// The kernel takes the routing table from the message, not from the socket.
+	rtable, err := unix.Getrtable()
+	if err != nil {
+		return serrors.Wrap("getting routing table", err)
+	}
 	hdr := unix.RtMsghdr{
 		Version: unix.RTM_VERSION,
+		Tableid: uint16(rtable),
 		Type:    typ,
 		Hdrlen:  unix.SizeofRtMsghdr,
 		Addrs:   unix.RTA_DST | unix.RTA_GATEWAY,
